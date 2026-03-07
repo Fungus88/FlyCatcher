@@ -1,5 +1,5 @@
 {
-  "name": "node-honeypot",
+  "name": "flycatcher",
   "version": "1.0.0",
   "description": "Production-ready Node.js honeypot with session correlation, threat scoring, canary tokens, and rotating log files.",
   "main": "server.js",
