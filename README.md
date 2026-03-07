@@ -30,8 +30,8 @@ It is designed to run alongside or instead of a real application. Legitimate rou
 ## Quick Start
 
 ```bash
-git clone https://github.com/yourname/node-honeypot.git
-cd node-honeypot
+git clone https://github.com/fungus88/FlyCatcher.git
+cd FlyCatcher
 npm install
 cp .env.example .env
 # Edit .env — at minimum set TRUST_PROXY and COOKIE_SECRET
