@@ -1,0 +1,24 @@
+# Environment — never commit secrets
+.env
+
+# Logs — runtime output, not source
+logs/
+*.log
+*.log.*
+
+# Ban list — runtime state
+banned_ips.json
+banned_ips.json.tmp
+
+# Dependencies
+node_modules/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*.swo
