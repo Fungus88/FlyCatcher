@@ -14,8 +14,9 @@ It is designed to run alongside or instead of a real application. Legitimate rou
 - **Canary tokens** — fake credentials and identifiers are embedded in decoy responses. When an attacker uses them elsewhere, you get an out-of-band alert via [Canarytokens.org](https://canarytokens.org).
 - **Payload analysis** — POST bodies and query strings are analysed for SQL injection, XSS, path traversal, command injection, template injection, and XXE.
 - **Rotating log files** — six NDJSON log files with configurable size caps and rotation count, suitable for low-disk deployments.
-- **Persistent bans** — the ban list survives restarts via an atomic JSON snapshot. Debounced writes prevent disk I/O from blocking the event loop during floods.
-- **Fully configurable** — proxy hop count, decoy identity, canary IDs, log rotation, and ban thresholds are all set via environment variables.
+- **Persistent bans** — the ban list survives restarts via an atomic JSON snapshot. Debounced async writes prevent disk I/O from blocking the event loop during floods.
+- **Webhook alerting** — set `ALERT_WEBHOOK_URL` to receive instant out-of-band alerts (Discord, Slack, or any HTTP endpoint) when an IP is banned or a canary token is triggered.
+- **Fully configurable** — proxy hop count, ban thresholds, decoy identity, canary IDs, and whitelisted IPs are all set via environment variables.
 
 ---
 
@@ -34,7 +35,7 @@ git clone https://github.com/fungus88/FlyCatcher.git
 cd FlyCatcher
 npm install
 cp .env.example .env
-# Edit .env — at minimum set TRUST_PROXY and COOKIE_SECRET
+# Edit .env — at minimum set TRUST_PROXY_HOPS and COOKIE_SECRET
 node server.js
 ```
 
@@ -50,43 +51,59 @@ All configuration is done through `.env`. Copy `.env.example` to `.env` and fill
 
 | Variable | Description |
 |---|---|
-| `TRUST_PROXY` | Number of proxy hops between the internet and this process. **Critical — see below.** |
+| `TRUST_PROXY_HOPS` | Number of proxy hops between the internet and this process. **Critical — see below.** |
 | `COOKIE_SECRET` | Secret for signing session cookies. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
+
+### Optional — Strongly Recommended
+
+| Variable | Default | Description |
+|---|---|---|
+| `APP_NAME` | `quoteboard` | Cover story project name. Used in the WordPress decoy login page, the `.git/config` remote URL, and the CDN URL in the `.env` decoy. Set this to match your frontend's apparent identity. |
+| `API_NINJA_KEY` | *(none)* | API key for [api-ninjas.com](https://api-ninjas.com) — powers the real `/api/quote` endpoint. Free tier available. Without it, a hardcoded fallback quote is served instead. |
+| `ALERT_WEBHOOK_URL` | *(none)* | HTTP endpoint to POST alerts to when an IP is banned or a canary token is triggered. Works with Discord webhooks, Slack incoming webhooks, or any custom endpoint. |
+| `WHITELIST_IPS` | *(none)* | Comma-separated list of IPs that are never scored or banned. Add your own monitoring, uptime checker, or office IP here. Example: `10.0.0.1,203.0.113.5` |
+
+### Ban Thresholds
+
+| Variable | Default | Description |
+|---|---|---|
+| `SESSION_THRESHOLD` | `25` | Session score at which the IP is banned |
+| `IP_THRESHOLD` | `20` | Cumulative IP score at which the IP is banned |
+
+Lower values ban faster and are more aggressive. Raise them if legitimate traffic is being caught.
 
 ### Canary Tokens
 
 Create tokens at [canarytokens.org](https://canarytokens.org) and paste the IDs below. If an attacker extracts a value from a decoy response and uses it anywhere outside your server, the token fires an alert.
 
-| Variable | Where it appears | Canary token type to create |
+| Variable | Where it appears in decoy responses | Canary token type to create |
 |---|---|---|
 | `CANARY_JWT_AUDIENCE` | JWT issued by `/api/login` | Custom HTTP token |
 | `CANARY_CDN_PATH` | `CDN_BASE` field in `.env` decoy | Custom HTTP token |
 | `CANARY_GTM_ID` | `analytics.id` in `config.json` | Any token ID |
 | `CANARY_DB_SCHEMA` | Database name in `.env` and `config.json` | Any token ID |
-| `CANARY_API_KEY_FRAG` | `APP_API_KEY` in `.env` decoy | Any token ID |
+| `CANARY_API_KEY_FRAG` | `API_NINJA_KEY` field in `.env` decoy | Any token ID |
+| `CANARY_AWS_KEY_ID` | AWS key ID in `.env` and `.aws/credentials` | AWS API key token |
+| `CANARY_AWS_SECRET` | AWS secret in `.env` and `.aws/credentials` | *(paired with above)* |
 
-### Decoy Identity
-
-| Variable | Default | Description |
-|---|---|---|
-| `DECOY_SERVER_HEADER` | `nginx/1.18.0` | Value of the `Server` response header |
-| `DECOY_SITE_NAME` | `My Site` | Site name shown in the WordPress decoy login page |
-| `DECOY_GIT_REMOTE` | `https://github.com/org/app.git` | Git remote URL in the `.git/config` decoy |
+If `CANARY_AWS_KEY_ID` and `CANARY_AWS_SECRET` are not set, a random `AKIA…` key pair is generated at startup. It looks realistic but will not produce a Canarytokens.org alert if used.
 
 ### Log Rotation
 
-| Variable | Default | Description |
-|---|---|---|
-| `MAX_LOG_BYTES` | `10485760` (10 MB) | Maximum size per log file before rotation |
-| `MAX_LOG_ROTATIONS` | `3` | Number of rotated copies to keep |
+Log rotation limits are set as constants at the top of `server.js` rather than env vars:
 
-Total log ceiling = `MAX_LOG_BYTES × (MAX_LOG_ROTATIONS + 1) × 6 files`. At defaults: 240 MB.
+```js
+const MAX_LOG_BYTES     = 10 * 1024 * 1024;   // 10 MB per file before rotation
+const MAX_LOG_ROTATIONS = 3;                   // number of rotated copies to keep
+```
+
+Total log ceiling = `MAX_LOG_BYTES × (MAX_LOG_ROTATIONS + 1) × 6 files`. At defaults: **240 MB**.
 
 ---
 
 ## Proxy Configuration
 
-**This is the most important setting to get right.** The `TRUST_PROXY` value controls how Express resolves `req.ip` from `X-Forwarded-For`. An incorrect value allows attackers to spoof their IP by injecting arbitrary header values.
+**This is the most important setting to get right.** The `TRUST_PROXY_HOPS` value controls how Express resolves `req.ip` from `X-Forwarded-For`. An incorrect value allows attackers to spoof their IP by injecting arbitrary header values.
 
 Set it to the number of proxy hops between the internet and this Node process:
 
@@ -97,8 +114,10 @@ Set it to the number of proxy hops between the internet and this Node process:
 | Two proxies (CDN + reverse proxy) | `2` |
 
 ```env
-TRUST_PROXY=1
+TRUST_PROXY_HOPS=1
 ```
+
+If you see a `[PROXY-WARN]` message in the logs stating that `req.ip` resolved to a private address, the hop count is wrong for your setup — adjust `TRUST_PROXY_HOPS` accordingly.
 
 ---
 
@@ -106,12 +125,10 @@ TRUST_PROXY=1
 
 Every suspicious request adds points to two independent counters: **session score** (per browser session) and **IP score** (across all sessions from that IP). When either threshold is crossed, the IP is banned.
 
-| Threshold | Default | Trigger |
-|---|---|---|
-| Session | 25 pts | IP banned immediately |
-| IP | 20 pts | IP banned immediately |
-
-You can adjust thresholds in `server.js` under the `THRESHOLDS` constant.
+| Threshold | Default | Environment variable | Trigger |
+|---|---|---|---|
+| Session | 25 pts | `SESSION_THRESHOLD` | IP banned immediately |
+| IP | 20 pts | `IP_THRESHOLD` | IP banned immediately |
 
 ### Score values
 
@@ -133,6 +150,7 @@ You can adjust thresholds in `server.js` under the `THRESHOLDS` constant.
 | PHPUnit RCE (CVE-2017-9841) | 8 |
 | ThinkPHP RCE (CVE-2018-20062) | 9 |
 | PEAR path traversal | 9 |
+| `/quotes.js` canary link followed | 4 |
 | `robots.txt`, `sitemap.xml` | 1 |
 | Unhandled path (catch-all) | 2 |
 
@@ -150,9 +168,9 @@ Every trap route returns a realistic response rather than a bare 404. A blank pa
 |---|---|
 | `/.env` | Plausible env file with decoy AWS credentials, DB password, JWT secret, and canary-tagged values |
 | `/.aws/credentials` | AWS credentials format with same decoy key pair as `.env` |
-| `/.git/config` | Real git config format pointing to a configurable remote URL |
+| `/.git/config` | Real git config format with remote URL derived from `APP_NAME` |
 | `/config.json` | JSON with canary DB schema name and analytics ID |
-| `/wp-login.php` (GET) | WordPress login HTML |
+| `/wp-login.php` (GET) | WordPress login HTML (site name from `APP_NAME`) |
 | `/wp-login.php` (POST) | WordPress error page — credentials captured and analysed |
 | `/wp-admin` | 301 redirect to `/wp-login.php` |
 | `/phpmyadmin` (GET) | phpMyAdmin login form |
@@ -163,6 +181,7 @@ Every trap route returns a realistic response rather than a bare 404. A blank pa
 | `/index.php` | 404 (ThinkPHP RCE and PEAR traversal detection) |
 | `/containers/json` | 404 (Docker API probe logged) |
 | `/api/login` | JWT token response with canary issuer/audience |
+| `/quotes.js` | 404 — hidden canary link in `index.html`, only automated crawlers follow it |
 | `/robots.txt` | Disallow rules (logged, served normally) |
 | `/sitemap.xml` | Minimal sitemap (logged) |
 | Any other path | 404 — catch-all trap, scores +2, POST bodies captured |
@@ -183,7 +202,7 @@ Five canary surfaces are embedded in decoy responses:
 
 **Analytics ID** — `CANARY_GTM_ID` appears as a Google Tag Manager container ID in `config.json`.
 
-All canary accesses are written to `logs/token_triggers.log` in addition to `logs/intel.log`.
+All canary accesses are written to `token_triggers.log` in addition to `intel.log`.
 
 **Note:** The decoy credentials are regenerated with `crypto.randomBytes` at each server start. This means source code exposure does not reveal that they are fake, and restarting the server produces different credentials each time.
 
@@ -191,7 +210,7 @@ All canary accesses are written to `logs/token_triggers.log` in addition to `log
 
 ## Adding Your Own Routes
 
-Place your real application routes in `server.js` above the `express.static` middleware, in the section marked `Your Real Application Routes`. Example:
+Place your real application routes in `server.js` above the `express.static` call. Example:
 
 ```js
 app.get('/api/status', (req, res) => {
@@ -209,7 +228,7 @@ Legitimate routes added here will not be scored or logged as threats. The catch-
 
 ## Log Files
 
-All logs are written to the `logs/` directory as NDJSON (one JSON object per line). The directory is created automatically on first startup.
+All logs are written to the project root directory as NDJSON (one JSON object per line). They are created automatically on first write.
 
 | File | Contents |
 |---|---|
@@ -225,19 +244,19 @@ All logs are written to the `logs/` directory as NDJSON (one JSON object per lin
 
 ```bash
 # High-severity events
-cat logs/intel.log | jq 'select(.severity >= 7)'
+cat intel.log | jq 'select(.severity >= 7)'
 
 # All credential submissions
-cat logs/auth_events.log | jq '.'
+cat auth_events.log | jq '.'
 
 # Canary triggers grouped by IP
-cat logs/token_triggers.log | jq -r '.ip' | sort | uniq -c | sort -rn
+cat token_triggers.log | jq -r '.ip' | sort | uniq -c | sort -rn
 
 # Sessions by cumulative score
-cat logs/intel.log | jq -s 'group_by(.sessionID) | map({session: .[0].sessionID, score: (map(.severity) | add)}) | sort_by(-.score)'
+cat intel.log | jq -s 'group_by(.sessionID) | map({session: .[0].sessionID, score: (map(.severity) | add)}) | sort_by(-.score)'
 
 # All SQL injection hits
-cat logs/payloads.log | jq 'select(.payloadAnalysis.sqlInjection == true)'
+cat payloads.log | jq 'select(.payloadAnalysis.sqlInjection == true)'
 ```
 
 ---
@@ -250,9 +269,9 @@ All state is in-memory with hard caps to prevent exhaustion during sustained flo
 |---|---|---|
 | `suspiciousSessions` | 10,000 entries | Oldest-inserted evicted first — O(1) via Map insertion order |
 | `ipSessionMap` (fingerprints) | 50,000 entries | Oldest-inserted evicted first |
-| `session.fingerprints` | 100 per session | Silently capped |
-| `session.actions` | 500 per session | Silently capped |
-| `session.pathSequence` | 500 per session | Silently capped |
+| `session.fingerprints` | 50 per session | Silently capped |
+| `session.actions` | 100 per session | Silently capped |
+| `session.pathSequence` | 100 per session | Silently capped |
 
 The hourly cleanup pass evicts sessions idle for more than 24 hours (if score < 10), all sessions older than 7 days (high-score ones are persisted to `evicted_sessions.log` first), and stale IP threat records.
 
@@ -282,5 +301,5 @@ On clean shutdown (SIGTERM from systemd or PM2), the server will:
 
 - **Do not expose the server directly without a reverse proxy.** TLS should terminate at the proxy layer. The `secure: true` cookie flag requires HTTPS — if you are testing locally without TLS, set it to `false` in `correlateSession`.
 - **Do not commit `.env` to version control.** It contains `COOKIE_SECRET`, which is used to sign session tracking cookies.
-- **The `logs/` directory and `banned_ips.json` contain attacker-controlled data.** Do not expose them via a web server. Restrict file permissions accordingly.
-- **Whitelisted IPs are never scored or banned.** Add your own monitoring or scanner IPs to the `whiteList` Set near the top of `server.js`.
+- **The log files and `banned_ips.json` contain attacker-controlled data.** Do not expose them via a web server. Restrict file permissions accordingly.
+- **Whitelisted IPs are never scored or banned.** Add your own monitoring or scanner IPs via the `WHITELIST_IPS` environment variable (comma-separated). Localhost (`127.0.0.1`, `::1`) is always whitelisted.
